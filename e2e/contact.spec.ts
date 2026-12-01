@@ -95,6 +95,36 @@ type ContactMeasure = {
   clientWidth: number;
 };
 
+async function dropPrettyTextWrap(page: Page) {
+  await page.evaluate(() => {
+    const drop = (parent: CSSStyleSheet | CSSGroupingRule) => {
+      const rules = parent.cssRules;
+      for (let index = rules.length - 1; index >= 0; index -= 1) {
+        const rule = rules[index];
+        if (!rule) continue;
+        if (
+          rule instanceof CSSSupportsRule &&
+          /text-wrap\s*:\s*pretty/.test(rule.conditionText)
+        ) {
+          parent.deleteRule(index);
+          continue;
+        }
+        if (rule instanceof CSSGroupingRule) drop(rule);
+        if (
+          rule instanceof CSSStyleRule &&
+          rule.style.getPropertyValue("text-wrap") === "pretty"
+        ) {
+          rule.style.removeProperty("text-wrap");
+        }
+      }
+    };
+    for (const sheet of [...document.styleSheets]) {
+      if (sheet.href && new URL(sheet.href).origin !== location.origin) continue;
+      drop(sheet);
+    }
+  });
+}
+
 async function measureContact(page: Page): Promise<ContactMeasure> {
   await page.evaluate(async () => {
     await document.fonts.ready;
@@ -1171,6 +1201,12 @@ test("contact intro and desktop action buttons keep an even layout", async ({
         expect.soft(
           (measured.lines.at(-1) ?? "").split(/\s+/).filter(Boolean).length,
           `${where} intro lines ${JSON.stringify(measured.lines)} boxes=${measured.lineCount}`,
+        ).toBeGreaterThan(1);
+        await dropPrettyTextWrap(page);
+        const withoutPretty = await measureContact(page);
+        expect.soft(
+          (withoutPretty.lines.at(-1) ?? "").split(/\s+/).filter(Boolean).length,
+          `${where} intro without text-wrap: pretty ${JSON.stringify(withoutPretty.lines)}`,
         ).toBeGreaterThan(1);
       }
       if (width === 390 && device === "desktop") {
