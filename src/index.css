@@ -175,6 +175,12 @@ button {
   margin-top: 0.5rem;
   font-size: 14px;
   color: var(--ink-2);
+  text-wrap: balance;
+}
+@supports (text-wrap: pretty) {
+  .contact-lead {
+    text-wrap: pretty;
+  }
 }
 .contact-form {
   display: grid;
@@ -233,6 +239,13 @@ button {
   flex-direction: column;
 }
 .contact-actions-phone button {
+  width: 100%;
+}
+.contact-actions:not(.contact-actions-phone) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(9.55em, calc(50% - 0.3rem))), 1fr));
+}
+.contact-actions:not(.contact-actions-phone) button {
   width: 100%;
 }
 .contact-actions button {

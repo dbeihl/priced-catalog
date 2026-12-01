@@ -73,6 +73,352 @@ async function setUserAgent(page: Page, userAgent: string) {
   }, userAgent);
 }
 
+const contactIntro = "Start with a few details about the job.";
+const layoutWidths = [320, 375, 390, 414, 430, 599, 600, 768, 899, 900, 1440];
+
+type MeasuredBox = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  right: number;
+  bottom: number;
+  clipped: boolean;
+  label: string;
+};
+
+type ContactMeasure = {
+  lines: string[];
+  lineCount: number;
+  boxes: MeasuredBox[];
+  scrollWidth: number;
+  clientWidth: number;
+};
+
+async function dropPrettyTextWrap(page: Page) {
+  await page.evaluate(() => {
+    const drop = (parent: CSSStyleSheet | CSSGroupingRule) => {
+      const rules = parent.cssRules;
+      for (let index = rules.length - 1; index >= 0; index -= 1) {
+        const rule = rules[index];
+        if (!rule) continue;
+        if (
+          rule instanceof CSSSupportsRule &&
+          /text-wrap\s*:\s*pretty/.test(rule.conditionText)
+        ) {
+          parent.deleteRule(index);
+          continue;
+        }
+        if (rule instanceof CSSGroupingRule) drop(rule);
+        if (
+          rule instanceof CSSStyleRule &&
+          rule.style.getPropertyValue("text-wrap") === "pretty"
+        ) {
+          rule.style.removeProperty("text-wrap");
+        }
+      }
+    };
+    for (const sheet of [...document.styleSheets]) {
+      if (sheet.href && new URL(sheet.href).origin !== location.origin) continue;
+      drop(sheet);
+    }
+  });
+}
+
+async function measureContact(page: Page): Promise<ContactMeasure> {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await document.fonts.load('400 14px "Archivo Variable"');
+    await document.fonts.load('600 14px "Archivo Variable"');
+  });
+  return page.evaluate(() => {
+    const lead = document.querySelector<HTMLElement>("#contact-help")!;
+    const range = document.createRange();
+    const textNode = document.createTreeWalker(lead, NodeFilter.SHOW_TEXT).nextNode();
+    const lines: string[] = [];
+    if (textNode?.textContent) {
+      const value = textNode.textContent;
+      let current = "";
+      let top: number | null = null;
+      for (let index = 0; index < value.length; index += 1) {
+        range.setStart(textNode, index);
+        range.setEnd(textNode, index + 1);
+        const rect = range.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) {
+          current += value[index];
+          continue;
+        }
+        const lineTop = Math.round(rect.top);
+        if (top === null || Math.abs(lineTop - top) <= 1) {
+          current += value[index];
+          top = top ?? lineTop;
+        } else {
+          const trimmed = current.trim();
+          if (trimmed) lines.push(trimmed);
+          current = value[index] ?? "";
+          top = lineTop;
+        }
+      }
+      const trimmed = current.trim();
+      if (trimmed) lines.push(trimmed);
+    }
+    range.selectNodeContents(lead);
+    const lineCount = [...range.getClientRects()].filter(
+      (rect) => rect.width > 0 && rect.height > 0,
+    ).length;
+    const actions = document.querySelector<HTMLElement>(".contact-actions")!;
+    const boxes = [...actions.querySelectorAll<HTMLButtonElement>("button")].map(
+      (button) => {
+        const box = button.getBoundingClientRect();
+        let clipped =
+          button.scrollWidth > button.clientWidth + 1 ||
+          button.scrollHeight > button.clientHeight + 1;
+        const seen = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+        let node = seen.nextNode();
+        while (node) {
+          if (node.parentElement?.closest(".sr-only")) {
+            node = seen.nextNode();
+            continue;
+          }
+          range.selectNodeContents(node);
+          for (const rect of range.getClientRects()) {
+            if (rect.width === 0 || rect.height === 0) continue;
+            if (
+              rect.left < box.left - 1 ||
+              rect.right > box.right + 1 ||
+              rect.top < box.top - 1 ||
+              rect.bottom > box.bottom + 1
+            ) {
+              clipped = true;
+            }
+          }
+          node = seen.nextNode();
+        }
+        return {
+          x: box.x,
+          y: box.y,
+          width: box.width,
+          height: box.height,
+          right: box.right,
+          bottom: box.bottom,
+          clipped,
+          label: button.innerText.replace(/\s+/g, " ").trim(),
+        };
+      },
+    );
+    return {
+      lines,
+      lineCount,
+      boxes,
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    };
+  });
+}
+
+function actionRows(boxes: MeasuredBox[]) {
+  const rows: MeasuredBox[][] = [];
+  for (const box of [...boxes].sort((a, b) => a.y - b.y || a.x - b.x)) {
+    const row = rows.find((candidate) => Math.abs(candidate[0]!.y - box.y) <= 1);
+    if (row) row.push(box);
+    else rows.push([box]);
+  }
+  for (const row of rows) row.sort((a, b) => a.x - b.x);
+  return rows;
+}
+
+type ActionLine = {
+  label: string;
+  lines: string[];
+  loneArrow: boolean;
+  overflow: number;
+  touchesBorder: boolean;
+};
+
+async function enlargeText(page: Page, factor: number) {
+  await page.evaluate((scale) => {
+    const elements = [...document.querySelectorAll<HTMLElement>("body *")];
+    const sizes = elements.map((element) =>
+      parseFloat(getComputedStyle(element).fontSize),
+    );
+    elements.forEach((element, index) => {
+      const size = sizes[index];
+      if (size && Number.isFinite(size)) element.style.fontSize = `${size * scale}px`;
+    });
+  }, factor);
+}
+
+async function readActionLines(page: Page): Promise<ActionLine[]> {
+  return page.evaluate(() => {
+    const arrow = "↗";
+    const actions = document.querySelector<HTMLElement>(".contact-actions")!;
+    return [...actions.querySelectorAll<HTMLButtonElement>("button")].map((button) => {
+      const range = document.createRange();
+      const lines: string[] = [];
+      let current = "";
+      let top: number | null = null;
+      const flush = () => {
+        const trimmed = current.trim();
+        if (trimmed) lines.push(trimmed);
+        current = "";
+      };
+      const seen = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+      let node = seen.nextNode();
+      while (node) {
+        if (node.parentElement?.closest(".sr-only")) {
+          node = seen.nextNode();
+          continue;
+        }
+        const value = node.textContent ?? "";
+        for (let index = 0; index < value.length; index += 1) {
+          range.setStart(node, index);
+          range.setEnd(node, index + 1);
+          const rect = range.getBoundingClientRect();
+          if (rect.width === 0 && rect.height === 0) {
+            current += value[index];
+            continue;
+          }
+          const lineTop = Math.round(rect.top);
+          if (top === null || Math.abs(lineTop - top) <= 1) {
+            current += value[index];
+            top = top ?? lineTop;
+          } else {
+            flush();
+            current = value[index] ?? "";
+            top = lineTop;
+          }
+        }
+        node = seen.nextNode();
+      }
+      flush();
+      const box = button.getBoundingClientRect();
+      const style = getComputedStyle(button);
+      const innerLeft = box.left + parseFloat(style.borderLeftWidth);
+      const innerRight = box.right - parseFloat(style.borderRightWidth);
+      let touchesBorder = false;
+      const again = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+      let text = again.nextNode();
+      while (text) {
+        if (!text.parentElement?.closest(".sr-only")) {
+          range.selectNodeContents(text);
+          for (const rect of range.getClientRects()) {
+            if (rect.width === 0 || rect.height === 0) continue;
+            if (rect.left <= innerLeft + 0.5 || rect.right >= innerRight - 0.5) {
+              touchesBorder = true;
+            }
+          }
+        }
+        text = again.nextNode();
+      }
+      return {
+        label: button.innerText.replace(/\s+/g, " ").trim(),
+        lines,
+        loneArrow: lines.some((line) => line === arrow),
+        overflow: button.scrollWidth - button.clientWidth,
+        touchesBorder,
+      };
+    });
+  });
+}
+
+async function loneLastRowButtons(page: Page) {
+  const bands: Array<[number, number]> = [
+    [320, 599],
+    [600, 899],
+    [900, 1243],
+    [1244, 1920],
+  ];
+  const failures: string[] = [];
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("./");
+  await page.evaluate(() => document.fonts.ready);
+  for (const [from, to] of bands) {
+    await page.setViewportSize({ width: from, height: 900 });
+    const start = await page.evaluate(
+      () => document.querySelector(".contact-actions")!.getBoundingClientRect().width,
+    );
+    await page.setViewportSize({ width: to, height: 900 });
+    const end = await page.evaluate(
+      () => document.querySelector(".contact-actions")!.getBoundingClientRect().width,
+    );
+    const rowWidths = Array.from({ length: to - from + 1 }, (_, index) => {
+      const span = to - from;
+      return span === 0 ? end : start + ((end - start) * index) / span;
+    });
+    failures.push(
+      ...(await page.evaluate(
+        ({ widths, bandFrom }) => {
+          const actions = document.querySelector<HTMLElement>(".contact-actions");
+          if (!actions) return ["missing contact actions"];
+          const saved = actions.style.width;
+          const problems: string[] = [];
+          try {
+            widths.forEach((rowWidth, index) => {
+              const viewport = bandFrom + index;
+              actions.style.width = `${rowWidth}px`;
+              void actions.offsetWidth;
+              const buttons = [...actions.querySelectorAll<HTMLButtonElement>("button")];
+              const tops: number[] = [];
+              const counts: number[] = [];
+              for (const button of buttons) {
+                const top = button.getBoundingClientRect().top;
+                const row = tops.findIndex((candidate) => Math.abs(candidate - top) <= 1);
+                if (row === -1) {
+                  tops.push(top);
+                  counts.push(1);
+                } else counts[row] = (counts[row] ?? 0) + 1;
+              }
+              const last = counts.at(-1) ?? 0;
+              if (counts.length > 1 && last === 1 && counts.slice(0, -1).some((count) => count > 1)) {
+                problems.push(`${viewport}px ${counts.join("+")}`);
+              }
+            });
+          } finally {
+            actions.style.width = saved;
+          }
+          return problems;
+        },
+        { widths: rowWidths, bandFrom: from },
+      )),
+    );
+  }
+  return failures;
+}
+
+function expectEvenActionGrid(boxes: MeasuredBox[], where: string) {
+  const rows = actionRows(boxes);
+  const shape = rows.map((row) => row.map((box) => Math.round(box.width)));
+  expect.soft(
+    rows.map((row) => row.length),
+    `${where} rows ${JSON.stringify(shape)} labels ${boxes.map((box) => box.label).join(" | ")}`,
+  ).toEqual([2, 2]);
+  if (rows.length !== 2 || rows.some((row) => row.length !== 2)) return;
+  const widths = boxes.map((box) => box.width);
+  expect.soft(
+    Math.max(...widths) - Math.min(...widths),
+    `${where} widths ${widths.map((width) => width.toFixed(1)).join(",")}`,
+  ).toBeLessThanOrEqual(1);
+  const [top, bottom] = rows;
+  expect.soft(Math.abs(top![0]!.x - bottom![0]!.x), `${where} left edges`).toBeLessThanOrEqual(1);
+  expect.soft(Math.abs(top![1]!.x - bottom![1]!.x), `${where} column edges`).toBeLessThanOrEqual(1);
+  expect.soft(Math.abs(top![0]!.right - bottom![0]!.right), `${where} left column`).toBeLessThanOrEqual(1);
+  expect.soft(Math.abs(top![1]!.right - bottom![1]!.right), `${where} right edges`).toBeLessThanOrEqual(1);
+  const gaps = [
+    top![1]!.x - top![0]!.right,
+    bottom![1]!.x - bottom![0]!.right,
+    bottom![0]!.y - top![0]!.bottom,
+    bottom![1]!.y - top![1]!.bottom,
+  ];
+  expect.soft(
+    Math.min(...gaps),
+    `${where} gaps ${gaps.map((gap) => gap.toFixed(1)).join(",")}`,
+  ).toBeGreaterThan(0);
+  expect.soft(
+    Math.max(...gaps) - Math.min(...gaps),
+    `${where} uneven gaps ${gaps.map((gap) => gap.toFixed(1)).join(",")}`,
+  ).toBeLessThanOrEqual(1);
+}
+
 test("Email placeholder fits at narrow widths on phone and desktop browsers", async ({
   page,
 }) => {
@@ -825,3 +1171,130 @@ for (const width of [320, 390]) {
     ).toBeVisible();
   });
 }
+
+test("contact intro and desktop action buttons keep an even layout", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await blockExternalRequests(page);
+
+  for (const [device, userAgent] of layoutUserAgents) {
+    await setUserAgent(page, userAgent);
+    for (const width of layoutWidths) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("./");
+      const measured = await measureContact(page);
+      const where = `${device} browser at ${width}px`;
+      expect.soft(
+        measured.lines.join(" ").replace(/\s+/g, " ").trim(),
+        where,
+      ).toBe(contactIntro);
+      expect.soft(
+        measured.scrollWidth,
+        `${where} scrolls sideways ${measured.scrollWidth} > ${measured.clientWidth}`,
+      ).toBeLessThanOrEqual(measured.clientWidth + 1);
+      expect.soft(
+        measured.boxes.filter((box) => box.clipped).map((box) => box.label),
+        `${where} clipped labels`,
+      ).toEqual([]);
+      if (width === 1440) {
+        expect.soft(
+          (measured.lines.at(-1) ?? "").split(/\s+/).filter(Boolean).length,
+          `${where} intro lines ${JSON.stringify(measured.lines)} boxes=${measured.lineCount}`,
+        ).toBeGreaterThan(1);
+        await dropPrettyTextWrap(page);
+        const withoutPretty = await measureContact(page);
+        expect.soft(
+          (withoutPretty.lines.at(-1) ?? "").split(/\s+/).filter(Boolean).length,
+          `${where} intro without text-wrap: pretty ${JSON.stringify(withoutPretty.lines)}`,
+        ).toBeGreaterThan(1);
+      }
+      if (width === 390 && device === "desktop") {
+        expectEvenActionGrid(measured.boxes, where);
+      }
+    }
+
+    for (const scale of [1.5, 2]) {
+      await page.setViewportSize({ width: 390, height: 900 });
+      await page.goto("./");
+      await enlargeText(page, scale);
+      const measured = await measureContact(page);
+      const where = `${device} browser at 390px with text at ${scale * 100}%`;
+      expect.soft(
+        measured.scrollWidth,
+        `${where} scrolls sideways ${measured.scrollWidth} > ${measured.clientWidth}`,
+      ).toBeLessThanOrEqual(measured.clientWidth + 1);
+      expect.soft(
+        measured.boxes.filter((box) => box.clipped).map((box) => box.label),
+        `${where} clipped labels`,
+      ).toEqual([]);
+    }
+
+    if (device === "desktop") {
+      await page.setViewportSize({ width: 390, height: 900 });
+      await page.goto("./");
+      await page.evaluate(() => document.fonts.ready);
+      const loneArrows = await page.evaluate(() => {
+        const actions = document.querySelector<HTMLElement>(".contact-actions");
+        if (!actions) return ["missing contact actions"];
+        const inset = window.innerWidth - actions.getBoundingClientRect().width;
+        const saved = actions.style.width;
+        const failures: string[] = [];
+        const arrowAlone = (button: HTMLButtonElement) => {
+          const arrow = button.querySelector<HTMLElement>("[aria-hidden='true']");
+          if (!arrow) return false;
+          const arrowTop = Math.round(arrow.getBoundingClientRect().top);
+          const range = document.createRange();
+          const seen = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+          let node = seen.nextNode();
+          while (node) {
+            const parent = node.parentElement;
+            if (
+              parent &&
+              !parent.closest(".sr-only") &&
+              !parent.closest("[aria-hidden='true']")
+            ) {
+              range.selectNodeContents(node);
+              for (const rect of range.getClientRects()) {
+                if (rect.width > 0 && Math.abs(Math.round(rect.top) - arrowTop) <= 1) {
+                  return false;
+                }
+              }
+            }
+            node = seen.nextNode();
+          }
+          return true;
+        };
+        try {
+          for (let width = 320; width <= 389; width += 1) {
+            actions.style.width = `${width - inset}px`;
+            void actions.offsetWidth;
+            for (const button of actions.querySelectorAll<HTMLButtonElement>("button")) {
+              if (!arrowAlone(button)) continue;
+              failures.push(`${width}px ${button.innerText.replace(/\s+/g, " ").trim()}`);
+            }
+          }
+        } finally {
+          actions.style.width = saved;
+        }
+        return failures;
+      });
+      expect.soft(loneArrows, "desktop action arrow sits on its own line").toEqual([]);
+
+      await page.setViewportSize({ width: 320, height: 900 });
+      await page.goto("./");
+      await enlargeText(page, 2);
+      const spilled = (await readActionLines(page))
+        .filter((action) => action.overflow > 0 || action.touchesBorder)
+        .map(
+          (action) =>
+            `${action.label} overflow=${action.overflow} touches=${action.touchesBorder} [${action.lines.join(" / ")}]`,
+        );
+      expect.soft(spilled, "desktop 320px with text at 200% spills a label").toEqual([]);
+    }
+
+    expect
+      .soft(await loneLastRowButtons(page), `${device} lone button on the last action row`)
+      .toEqual([]);
+  }
+});
