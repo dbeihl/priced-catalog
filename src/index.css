@@ -175,7 +175,12 @@ button {
   margin-top: 0.5rem;
   font-size: 14px;
   color: var(--ink-2);
-  text-wrap: pretty;
+  text-wrap: balance;
+}
+@supports (text-wrap: pretty) {
+  .contact-lead {
+    text-wrap: pretty;
+  }
 }
 .contact-form {
   display: grid;
