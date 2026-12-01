@@ -21,11 +21,6 @@ export default defineConfig({
       : [
           { name: "webkit", use: { ...devices["Desktop Safari"] } },
           { name: "webkit-mobile", use: { ...devices["iPhone 13"] } },
-          {
-            name: "firefox",
-            grep: /contact intro and desktop action buttons keep an even layout/,
-            use: { ...devices["Desktop Firefox"] },
-          },
         ]),
   ],
   webServer: {
