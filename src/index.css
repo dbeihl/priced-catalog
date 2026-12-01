@@ -175,6 +175,7 @@ button {
   margin-top: 0.5rem;
   font-size: 14px;
   color: var(--ink-2);
+  text-wrap: pretty;
 }
 .contact-form {
   display: grid;
@@ -427,6 +428,13 @@ button {
   .contact-card .contact-lead {
     margin-top: 0.3rem;
     font-size: 13px;
+  }
+  .contact-actions:not(.contact-actions-phone) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .contact-actions:not(.contact-actions-phone) button {
+    width: 100%;
   }
   .contact-details {
     grid-template-columns: minmax(0, 1fr);
