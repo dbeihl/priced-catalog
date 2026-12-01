@@ -1081,7 +1081,7 @@ for (const width of [320, 390]) {
 test("contact intro and desktop action buttons keep an even layout", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(60_000);
   await blockExternalRequests(page);
 
   for (const [device, userAgent] of layoutUserAgents) {
@@ -1134,14 +1134,51 @@ test("contact intro and desktop action buttons keep an even layout", async ({
       await page.setViewportSize({ width: 390, height: 900 });
       await page.goto("./");
       await page.evaluate(() => document.fonts.ready);
-      const loneArrows: string[] = [];
-      for (let width = 320; width <= 389; width += 1) {
-        await page.setViewportSize({ width, height: 900 });
-        for (const action of await readActionLines(page)) {
-          if (!action.loneArrow) continue;
-          loneArrows.push(`${width}px ${action.label} [${action.lines.join(" / ")}]`);
+      const loneArrows = await page.evaluate(() => {
+        const actions = document.querySelector<HTMLElement>(".contact-actions");
+        if (!actions) return ["missing contact actions"];
+        const inset = window.innerWidth - actions.getBoundingClientRect().width;
+        const saved = actions.style.width;
+        const failures: string[] = [];
+        const arrowAlone = (button: HTMLButtonElement) => {
+          const arrow = button.querySelector<HTMLElement>("[aria-hidden='true']");
+          if (!arrow) return false;
+          const arrowTop = Math.round(arrow.getBoundingClientRect().top);
+          const range = document.createRange();
+          const seen = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+          let node = seen.nextNode();
+          while (node) {
+            const parent = node.parentElement;
+            if (
+              parent &&
+              !parent.closest(".sr-only") &&
+              !parent.closest("[aria-hidden='true']")
+            ) {
+              range.selectNodeContents(node);
+              for (const rect of range.getClientRects()) {
+                if (rect.width > 0 && Math.abs(Math.round(rect.top) - arrowTop) <= 1) {
+                  return false;
+                }
+              }
+            }
+            node = seen.nextNode();
+          }
+          return true;
+        };
+        try {
+          for (let width = 320; width <= 389; width += 1) {
+            actions.style.width = `${width - inset}px`;
+            void actions.offsetWidth;
+            for (const button of actions.querySelectorAll<HTMLButtonElement>("button")) {
+              if (!arrowAlone(button)) continue;
+              failures.push(`${width}px ${button.innerText.replace(/\s+/g, " ").trim()}`);
+            }
+          }
+        } finally {
+          actions.style.width = saved;
         }
-      }
+        return failures;
+      });
       expect.soft(loneArrows, "desktop action arrow sits on its own line").toEqual([]);
 
       await page.setViewportSize({ width: 320, height: 900 });
