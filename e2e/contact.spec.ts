@@ -73,6 +73,164 @@ async function setUserAgent(page: Page, userAgent: string) {
   }, userAgent);
 }
 
+const contactIntro = "Start with a few details about the job.";
+const layoutWidths = [320, 375, 390, 414, 430, 599, 600, 768, 899, 900, 1440];
+
+type MeasuredBox = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  right: number;
+  bottom: number;
+  clipped: boolean;
+  label: string;
+};
+
+type ContactMeasure = {
+  lines: string[];
+  lineCount: number;
+  boxes: MeasuredBox[];
+  scrollWidth: number;
+  clientWidth: number;
+};
+
+async function measureContact(page: Page): Promise<ContactMeasure> {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await document.fonts.load('400 14px "Archivo Variable"');
+    await document.fonts.load('600 14px "Archivo Variable"');
+  });
+  return page.evaluate(() => {
+    const lead = document.querySelector<HTMLElement>("#contact-help")!;
+    const range = document.createRange();
+    const textNode = document.createTreeWalker(lead, NodeFilter.SHOW_TEXT).nextNode();
+    const lines: string[] = [];
+    if (textNode?.textContent) {
+      const value = textNode.textContent;
+      let current = "";
+      let top: number | null = null;
+      for (let index = 0; index < value.length; index += 1) {
+        range.setStart(textNode, index);
+        range.setEnd(textNode, index + 1);
+        const rect = range.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) {
+          current += value[index];
+          continue;
+        }
+        const lineTop = Math.round(rect.top);
+        if (top === null || Math.abs(lineTop - top) <= 1) {
+          current += value[index];
+          top = top ?? lineTop;
+        } else {
+          const trimmed = current.trim();
+          if (trimmed) lines.push(trimmed);
+          current = value[index] ?? "";
+          top = lineTop;
+        }
+      }
+      const trimmed = current.trim();
+      if (trimmed) lines.push(trimmed);
+    }
+    range.selectNodeContents(lead);
+    const lineCount = [...range.getClientRects()].filter(
+      (rect) => rect.width > 0 && rect.height > 0,
+    ).length;
+    const actions = document.querySelector<HTMLElement>(".contact-actions")!;
+    const boxes = [...actions.querySelectorAll<HTMLButtonElement>("button")].map(
+      (button) => {
+        const box = button.getBoundingClientRect();
+        let clipped =
+          button.scrollWidth > button.clientWidth + 1 ||
+          button.scrollHeight > button.clientHeight + 1;
+        const seen = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+        let node = seen.nextNode();
+        while (node) {
+          if (node.parentElement?.closest(".sr-only")) {
+            node = seen.nextNode();
+            continue;
+          }
+          range.selectNodeContents(node);
+          for (const rect of range.getClientRects()) {
+            if (rect.width === 0 || rect.height === 0) continue;
+            if (
+              rect.left < box.left - 1 ||
+              rect.right > box.right + 1 ||
+              rect.top < box.top - 1 ||
+              rect.bottom > box.bottom + 1
+            ) {
+              clipped = true;
+            }
+          }
+          node = seen.nextNode();
+        }
+        return {
+          x: box.x,
+          y: box.y,
+          width: box.width,
+          height: box.height,
+          right: box.right,
+          bottom: box.bottom,
+          clipped,
+          label: button.innerText.replace(/\s+/g, " ").trim(),
+        };
+      },
+    );
+    return {
+      lines,
+      lineCount,
+      boxes,
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    };
+  });
+}
+
+function actionRows(boxes: MeasuredBox[]) {
+  const rows: MeasuredBox[][] = [];
+  for (const box of [...boxes].sort((a, b) => a.y - b.y || a.x - b.x)) {
+    const row = rows.find((candidate) => Math.abs(candidate[0]!.y - box.y) <= 1);
+    if (row) row.push(box);
+    else rows.push([box]);
+  }
+  for (const row of rows) row.sort((a, b) => a.x - b.x);
+  return rows;
+}
+
+function expectEvenActionGrid(boxes: MeasuredBox[], where: string) {
+  const rows = actionRows(boxes);
+  const shape = rows.map((row) => row.map((box) => Math.round(box.width)));
+  expect.soft(
+    rows.map((row) => row.length),
+    `${where} rows ${JSON.stringify(shape)} labels ${boxes.map((box) => box.label).join(" | ")}`,
+  ).toEqual([2, 2]);
+  if (rows.length !== 2 || rows.some((row) => row.length !== 2)) return;
+  const widths = boxes.map((box) => box.width);
+  expect.soft(
+    Math.max(...widths) - Math.min(...widths),
+    `${where} widths ${widths.map((width) => width.toFixed(1)).join(",")}`,
+  ).toBeLessThanOrEqual(1);
+  const [top, bottom] = rows;
+  expect.soft(Math.abs(top![0]!.x - bottom![0]!.x), `${where} left edges`).toBeLessThanOrEqual(1);
+  expect.soft(Math.abs(top![1]!.x - bottom![1]!.x), `${where} column edges`).toBeLessThanOrEqual(1);
+  expect.soft(Math.abs(top![0]!.right - bottom![0]!.right), `${where} left column`).toBeLessThanOrEqual(1);
+  expect.soft(Math.abs(top![1]!.right - bottom![1]!.right), `${where} right edges`).toBeLessThanOrEqual(1);
+  const gaps = [
+    top![1]!.x - top![0]!.right,
+    bottom![1]!.x - bottom![0]!.right,
+    bottom![0]!.y - top![0]!.bottom,
+    bottom![1]!.y - top![1]!.bottom,
+  ];
+  expect.soft(
+    Math.min(...gaps),
+    `${where} gaps ${gaps.map((gap) => gap.toFixed(1)).join(",")}`,
+  ).toBeGreaterThan(0);
+  expect.soft(
+    Math.max(...gaps) - Math.min(...gaps),
+    `${where} uneven gaps ${gaps.map((gap) => gap.toFixed(1)).join(",")}`,
+  ).toBeLessThanOrEqual(1);
+}
+
 test("Email placeholder fits at narrow widths on phone and desktop browsers", async ({
   page,
 }) => {
@@ -825,3 +983,68 @@ for (const width of [320, 390]) {
     ).toBeVisible();
   });
 }
+
+test("contact intro and desktop action buttons keep an even layout", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await blockExternalRequests(page);
+
+  for (const [device, userAgent] of layoutUserAgents) {
+    await setUserAgent(page, userAgent);
+    for (const width of layoutWidths) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("./");
+      const measured = await measureContact(page);
+      const where = `${device} browser at ${width}px`;
+      expect.soft(
+        measured.lines.join(" ").replace(/\s+/g, " ").trim(),
+        where,
+      ).toBe(contactIntro);
+      expect.soft(
+        measured.scrollWidth,
+        `${where} scrolls sideways ${measured.scrollWidth} > ${measured.clientWidth}`,
+      ).toBeLessThanOrEqual(measured.clientWidth + 1);
+      expect.soft(
+        measured.boxes.filter((box) => box.clipped).map((box) => box.label),
+        `${where} clipped labels`,
+      ).toEqual([]);
+      if (width === 1440) {
+        expect.soft(
+          (measured.lines.at(-1) ?? "").split(/\s+/).filter(Boolean).length,
+          `${where} intro lines ${JSON.stringify(measured.lines)} boxes=${measured.lineCount}`,
+        ).toBeGreaterThan(1);
+      }
+      if (width === 390 && device === "desktop") {
+        expectEvenActionGrid(measured.boxes, where);
+      }
+    }
+
+    for (const scale of [1.5, 2]) {
+      await page.setViewportSize({ width: 390, height: 900 });
+      await page.goto("./");
+      await page.evaluate((factor) => {
+        const elements = [...document.querySelectorAll<HTMLElement>("body *")];
+        const sizes = elements.map((element) =>
+          parseFloat(getComputedStyle(element).fontSize),
+        );
+        elements.forEach((element, index) => {
+          const size = sizes[index];
+          if (size && Number.isFinite(size)) {
+            element.style.fontSize = `${size * factor}px`;
+          }
+        });
+      }, scale);
+      const measured = await measureContact(page);
+      const where = `${device} browser at 390px with text at ${scale * 100}%`;
+      expect.soft(
+        measured.scrollWidth,
+        `${where} scrolls sideways ${measured.scrollWidth} > ${measured.clientWidth}`,
+      ).toBeLessThanOrEqual(measured.clientWidth + 1);
+      expect.soft(
+        measured.boxes.filter((box) => box.clipped).map((box) => box.label),
+        `${where} clipped labels`,
+      ).toEqual([]);
+    }
+  }
+});
