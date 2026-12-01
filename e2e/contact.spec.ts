@@ -197,6 +197,100 @@ function actionRows(boxes: MeasuredBox[]) {
   return rows;
 }
 
+type ActionLine = {
+  label: string;
+  lines: string[];
+  loneArrow: boolean;
+  overflow: number;
+  touchesBorder: boolean;
+};
+
+async function enlargeText(page: Page, factor: number) {
+  await page.evaluate((scale) => {
+    const elements = [...document.querySelectorAll<HTMLElement>("body *")];
+    const sizes = elements.map((element) =>
+      parseFloat(getComputedStyle(element).fontSize),
+    );
+    elements.forEach((element, index) => {
+      const size = sizes[index];
+      if (size && Number.isFinite(size)) element.style.fontSize = `${size * scale}px`;
+    });
+  }, factor);
+}
+
+async function readActionLines(page: Page): Promise<ActionLine[]> {
+  return page.evaluate(() => {
+    const arrow = "↗";
+    const actions = document.querySelector<HTMLElement>(".contact-actions")!;
+    return [...actions.querySelectorAll<HTMLButtonElement>("button")].map((button) => {
+      const range = document.createRange();
+      const lines: string[] = [];
+      let current = "";
+      let top: number | null = null;
+      const flush = () => {
+        const trimmed = current.trim();
+        if (trimmed) lines.push(trimmed);
+        current = "";
+      };
+      const seen = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+      let node = seen.nextNode();
+      while (node) {
+        if (node.parentElement?.closest(".sr-only")) {
+          node = seen.nextNode();
+          continue;
+        }
+        const value = node.textContent ?? "";
+        for (let index = 0; index < value.length; index += 1) {
+          range.setStart(node, index);
+          range.setEnd(node, index + 1);
+          const rect = range.getBoundingClientRect();
+          if (rect.width === 0 && rect.height === 0) {
+            current += value[index];
+            continue;
+          }
+          const lineTop = Math.round(rect.top);
+          if (top === null || Math.abs(lineTop - top) <= 1) {
+            current += value[index];
+            top = top ?? lineTop;
+          } else {
+            flush();
+            current = value[index] ?? "";
+            top = lineTop;
+          }
+        }
+        node = seen.nextNode();
+      }
+      flush();
+      const box = button.getBoundingClientRect();
+      const style = getComputedStyle(button);
+      const innerLeft = box.left + parseFloat(style.borderLeftWidth);
+      const innerRight = box.right - parseFloat(style.borderRightWidth);
+      let touchesBorder = false;
+      const again = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+      let text = again.nextNode();
+      while (text) {
+        if (!text.parentElement?.closest(".sr-only")) {
+          range.selectNodeContents(text);
+          for (const rect of range.getClientRects()) {
+            if (rect.width === 0 || rect.height === 0) continue;
+            if (rect.left <= innerLeft + 0.5 || rect.right >= innerRight - 0.5) {
+              touchesBorder = true;
+            }
+          }
+        }
+        text = again.nextNode();
+      }
+      return {
+        label: button.innerText.replace(/\s+/g, " ").trim(),
+        lines,
+        loneArrow: lines.some((line) => line === arrow),
+        overflow: button.scrollWidth - button.clientWidth,
+        touchesBorder,
+      };
+    });
+  });
+}
+
 function expectEvenActionGrid(boxes: MeasuredBox[], where: string) {
   const rows = actionRows(boxes);
   const shape = rows.map((row) => row.map((box) => Math.round(box.width)));
@@ -987,7 +1081,7 @@ for (const width of [320, 390]) {
 test("contact intro and desktop action buttons keep an even layout", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   await blockExternalRequests(page);
 
   for (const [device, userAgent] of layoutUserAgents) {
@@ -1023,18 +1117,7 @@ test("contact intro and desktop action buttons keep an even layout", async ({
     for (const scale of [1.5, 2]) {
       await page.setViewportSize({ width: 390, height: 900 });
       await page.goto("./");
-      await page.evaluate((factor) => {
-        const elements = [...document.querySelectorAll<HTMLElement>("body *")];
-        const sizes = elements.map((element) =>
-          parseFloat(getComputedStyle(element).fontSize),
-        );
-        elements.forEach((element, index) => {
-          const size = sizes[index];
-          if (size && Number.isFinite(size)) {
-            element.style.fontSize = `${size * factor}px`;
-          }
-        });
-      }, scale);
+      await enlargeText(page, scale);
       const measured = await measureContact(page);
       const where = `${device} browser at 390px with text at ${scale * 100}%`;
       expect.soft(
@@ -1045,6 +1128,32 @@ test("contact intro and desktop action buttons keep an even layout", async ({
         measured.boxes.filter((box) => box.clipped).map((box) => box.label),
         `${where} clipped labels`,
       ).toEqual([]);
+    }
+
+    if (device === "desktop") {
+      await page.setViewportSize({ width: 390, height: 900 });
+      await page.goto("./");
+      await page.evaluate(() => document.fonts.ready);
+      const loneArrows: string[] = [];
+      for (let width = 320; width <= 389; width += 1) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const action of await readActionLines(page)) {
+          if (!action.loneArrow) continue;
+          loneArrows.push(`${width}px ${action.label} [${action.lines.join(" / ")}]`);
+        }
+      }
+      expect.soft(loneArrows, "desktop action arrow sits on its own line").toEqual([]);
+
+      await page.setViewportSize({ width: 320, height: 900 });
+      await page.goto("./");
+      await enlargeText(page, 2);
+      const spilled = (await readActionLines(page))
+        .filter((action) => action.overflow > 0 || action.touchesBorder)
+        .map(
+          (action) =>
+            `${action.label} overflow=${action.overflow} touches=${action.touchesBorder} [${action.lines.join(" / ")}]`,
+        );
+      expect.soft(spilled, "desktop 320px with text at 200% spills a label").toEqual([]);
     }
   }
 });
