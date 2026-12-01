@@ -236,6 +236,13 @@ button {
 .contact-actions-phone button {
   width: 100%;
 }
+.contact-actions:not(.contact-actions-phone) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(9.55em, calc(50% - 0.3rem))), 1fr));
+}
+.contact-actions:not(.contact-actions-phone) button {
+  width: 100%;
+}
 .contact-actions button {
   min-height: 46px;
   padding: 0.7rem 1rem;
@@ -428,13 +435,6 @@ button {
   .contact-card .contact-lead {
     margin-top: 0.3rem;
     font-size: 13px;
-  }
-  .contact-actions:not(.contact-actions-phone) {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.55em), 1fr));
-  }
-  .contact-actions:not(.contact-actions-phone) button {
-    width: 100%;
   }
   .contact-details {
     grid-template-columns: minmax(0, 1fr);

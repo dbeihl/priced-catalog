@@ -227,7 +227,7 @@ export function ContactForm({
                 }
               >
                 <button type="submit" className="primary-action">
-                  Open email draft <span aria-hidden="true">↗</span>
+                  Open email draft<span aria-hidden="true">{"\u00a0↗"}</span>
                 </button>
                 {phone ? (
                   <button
@@ -245,9 +245,7 @@ export function ContactForm({
                       openDraft(key, `Finish and send the message in ${name}.`)
                     }
                   >
-                    Open in {name}
-                    <span className="sr-only"> (opens in a new tab)</span>{" "}
-                    <span aria-hidden="true">↗</span>
+                    Open in {name}<span className="sr-only"> (opens in a new tab)</span><span aria-hidden="true">{"\u00a0↗"}</span>
                   </button>
                 ))}
                 <button type="button" onClick={copyRequest} disabled={copying}>
