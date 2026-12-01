@@ -291,6 +291,70 @@ async function readActionLines(page: Page): Promise<ActionLine[]> {
   });
 }
 
+async function loneLastRowButtons(page: Page) {
+  const bands: Array<[number, number]> = [
+    [320, 599],
+    [600, 899],
+    [900, 1243],
+    [1244, 1920],
+  ];
+  const failures: string[] = [];
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("./");
+  await page.evaluate(() => document.fonts.ready);
+  for (const [from, to] of bands) {
+    await page.setViewportSize({ width: from, height: 900 });
+    const start = await page.evaluate(
+      () => document.querySelector(".contact-actions")!.getBoundingClientRect().width,
+    );
+    await page.setViewportSize({ width: to, height: 900 });
+    const end = await page.evaluate(
+      () => document.querySelector(".contact-actions")!.getBoundingClientRect().width,
+    );
+    const rowWidths = Array.from({ length: to - from + 1 }, (_, index) => {
+      const span = to - from;
+      return span === 0 ? end : start + ((end - start) * index) / span;
+    });
+    failures.push(
+      ...(await page.evaluate(
+        ({ widths, bandFrom }) => {
+          const actions = document.querySelector<HTMLElement>(".contact-actions");
+          if (!actions) return ["missing contact actions"];
+          const saved = actions.style.width;
+          const problems: string[] = [];
+          try {
+            widths.forEach((rowWidth, index) => {
+              const viewport = bandFrom + index;
+              actions.style.width = `${rowWidth}px`;
+              void actions.offsetWidth;
+              const buttons = [...actions.querySelectorAll<HTMLButtonElement>("button")];
+              const tops: number[] = [];
+              const counts: number[] = [];
+              for (const button of buttons) {
+                const top = button.getBoundingClientRect().top;
+                const row = tops.findIndex((candidate) => Math.abs(candidate - top) <= 1);
+                if (row === -1) {
+                  tops.push(top);
+                  counts.push(1);
+                } else counts[row] = (counts[row] ?? 0) + 1;
+              }
+              const last = counts.at(-1) ?? 0;
+              if (counts.length > 1 && last === 1 && counts.slice(0, -1).some((count) => count > 1)) {
+                problems.push(`${viewport}px ${counts.join("+")}`);
+              }
+            });
+          } finally {
+            actions.style.width = saved;
+          }
+          return problems;
+        },
+        { widths: rowWidths, bandFrom: from },
+      )),
+    );
+  }
+  return failures;
+}
+
 function expectEvenActionGrid(boxes: MeasuredBox[], where: string) {
   const rows = actionRows(boxes);
   const shape = rows.map((row) => row.map((box) => Math.round(box.width)));
@@ -1081,7 +1145,7 @@ for (const width of [320, 390]) {
 test("contact intro and desktop action buttons keep an even layout", async ({
   page,
 }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(120_000);
   await blockExternalRequests(page);
 
   for (const [device, userAgent] of layoutUserAgents) {
@@ -1192,5 +1256,9 @@ test("contact intro and desktop action buttons keep an even layout", async ({
         );
       expect.soft(spilled, "desktop 320px with text at 200% spills a label").toEqual([]);
     }
+
+    expect
+      .soft(await loneLastRowButtons(page), `${device} lone button on the last action row`)
+      .toEqual([]);
   }
 });
